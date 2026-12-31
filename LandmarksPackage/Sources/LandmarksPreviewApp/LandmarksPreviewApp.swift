@@ -11,18 +11,32 @@ struct LandmarksPreviewApp: App {
             NavigationStack {
                 VStack {
                     Picker("Scenario", selection: $scenario) {
-                        ForEach(Scenario.allCases, id: \.self) { s in
-                            Text(s.rawValue).tag(s)
+                        ForEach(Scenario.allCases, id: \.self) { scenario in
+                            Text(scenario.rawValue).tag(scenario)
                         }
                     }
                     .pickerStyle(.segmented)
                     .padding()
 
-                    LandmarkListView()
+                    // The new ID makes a new view, which loads its own data
+                    ScenarioView(scenario: scenario)
+                        .id(scenario)
                 }
             }
-            .environment(\.landmarkService, scenario.service)
         }
+    }
+}
+
+struct ScenarioView: View {
+    @State private var service: LandmarkService
+
+    init(scenario: Scenario) {
+        _service = State(initialValue: scenario.makeService())
+    }
+
+    var body: some View {
+        LandmarkListView()
+            .environment(\.landmarkService, service)
     }
 }
 
@@ -31,32 +45,11 @@ enum Scenario: String, CaseIterable {
     case empty = "Empty"
     case error = "Error"
 
-    var service: LandmarkService {
+    func makeService() -> LandmarkService {
         switch self {
-        case .normal:
-            return .mock
-        case .empty:
-            return LandmarkService(
-                fetchLandmarks: { [] },
-                fetchLandmark: { _ in throw LandmarkError.notFound },
-                fetchLandmarksByCategory: { _ in [] },
-                toggleFavorite: { _ in throw LandmarkError.notFound }
-            )
-        case .error:
-            return LandmarkService(
-                fetchLandmarks: { throw LandmarkError.networkError(
-                    URLError(.notConnectedToInternet)
-                )},
-                fetchLandmark: { _ in throw LandmarkError.networkError(
-                    URLError(.notConnectedToInternet)
-                )},
-                fetchLandmarksByCategory: { _ in throw LandmarkError.networkError(
-                    URLError(.notConnectedToInternet)
-                )},
-                toggleFavorite: { _ in throw LandmarkError.networkError(
-                    URLError(.notConnectedToInternet)
-                )}
-            )
+        case .normal: .mock
+        case .empty: .empty
+        case .error: .offline
         }
     }
 }

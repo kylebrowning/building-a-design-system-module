@@ -6,53 +6,42 @@ import DesignSystem
 public struct ReservationListView: View {
     @Environment(\.reservationService) private var reservationService
     @Environment(\.landmarkService) private var landmarkService
-    @State private var reservations: [Reservation] = []
-    @State private var landmarks: [Int: Landmark] = [:]
-    @State private var isLoading = true
-    @State private var error: Error?
 
     public init() {}
 
     public var body: some View {
         Group {
-            if isLoading {
+            switch reservationService.store.reservations {
+            case .idle, .loading:
                 LoadingView("Loading reservations...")
-            } else if let error {
-                ErrorView(error.localizedDescription) {
-                    Task { await load() }
+            case .failed:
+                ErrorView("Couldn't load reservations. Check your connection and try again.") {
+                    Task { try? await reservationService.fetchReservations() }
                 }
-            } else if reservations.isEmpty {
+            case .loaded(let reservations) where reservations.isEmpty:
                 EmptyStateView(
                     title: "No Reservations",
                     message: "Book a campsite to get started.",
                     systemImage: "calendar"
                 )
-            } else {
+            case .loaded(let reservations):
                 List(reservations) { reservation in
                     ReservationRow(
                         reservation: reservation,
-                        landmarkName: landmarks[reservation.landmarkId]?.name
+                        landmarkName: landmarkName(for: reservation)
                     )
                 }
             }
         }
         .navigationTitle("Reservations")
-        .task { await load() }
+        .task { try? await reservationService.fetchReservations() }
+        .task { try? await landmarkService.fetchLandmarks() }
     }
 
-    private func load() async {
-        isLoading = true
-        error = nil
-        do {
-            reservations = try await reservationService.fetchReservations()
-            let allLandmarks = try await landmarkService.fetchLandmarks()
-            landmarks = Dictionary(
-                uniqueKeysWithValues: allLandmarks.map { ($0.id, $0) }
-            )
-        } catch {
-            self.error = error
-        }
-        isLoading = false
+    private func landmarkName(for reservation: Reservation) -> String? {
+        landmarkService.store.landmarks.value?
+            .first { $0.id == reservation.landmarkId }?
+            .name
     }
 }
 
@@ -87,6 +76,6 @@ struct ReservationRow: View {
     NavigationStack {
         ReservationListView()
     }
-    .environment(\.reservationService, .mock)
-    .environment(\.landmarkService, .mock)
+    .environment(\.reservationService, .preview)
+    .environment(\.landmarkService, .preview)
 }

@@ -3,21 +3,46 @@ import LandmarksApi
 import Toolkit
 
 public struct LandmarkService: Sendable {
-    public var fetchLandmarks: @Sendable () async throws -> [Landmark]
-    public var fetchLandmark: @Sendable (Int) async throws -> Landmark
-    public var fetchLandmarksByCategory: @Sendable (Category) async throws -> [Landmark]
-    public var toggleFavorite: @Sendable (Int) async throws -> Landmark
+    public let store: LandmarkStore
+    public var fetchLandmarks: @Sendable () async throws -> Void
+    public var toggleFavorite: @Sendable (Landmark.ID) async throws -> Void
 
     public init(
-        fetchLandmarks: @escaping @Sendable () async throws -> [Landmark],
-        fetchLandmark: @escaping @Sendable (Int) async throws -> Landmark,
-        fetchLandmarksByCategory: @escaping @Sendable (Category) async throws -> [Landmark],
-        toggleFavorite: @escaping @Sendable (Int) async throws -> Landmark
+        store: LandmarkStore,
+        fetchLandmarks: @escaping @Sendable () async throws -> Void,
+        toggleFavorite: @escaping @Sendable (Landmark.ID) async throws -> Void
     ) {
+        self.store = store
         self.fetchLandmarks = fetchLandmarks
-        self.fetchLandmark = fetchLandmark
-        self.fetchLandmarksByCategory = fetchLandmarksByCategory
         self.toggleFavorite = toggleFavorite
+    }
+}
+
+// MARK: - Shared store logic
+
+extension LandmarkService {
+    init(
+        fetchAll: @escaping @Sendable () async throws -> [Landmark],
+        sendToggle: @escaping @Sendable (Landmark.ID) async throws -> Landmark
+    ) {
+        let store = LandmarkStore()
+        self.init(
+            store: store,
+            fetchLandmarks: {
+                await store.setLoading()
+                do {
+                    let landmarks = try await fetchAll()
+                    await store.setLandmarks(landmarks)
+                } catch {
+                    await store.setError(error)
+                    throw error
+                }
+            },
+            toggleFavorite: { id in
+                let landmark = try await sendToggle(id)
+                await store.replace(landmark)
+            }
+        )
     }
 }
 
@@ -29,28 +54,13 @@ extension LandmarkService {
         baseURL: URL
     ) -> LandmarkService {
         LandmarkService(
-            fetchLandmarks: {
+            fetchAll: {
                 let apiModels = try await client.get(
                     baseURL, LandmarkEndpoints.list()
                 )
                 return apiModels.compactMap(\.domainModel)
             },
-            fetchLandmark: { id in
-                let apiModel = try await client.get(
-                    baseURL, LandmarkEndpoints.get(id: id)
-                )
-                guard let landmark = apiModel.domainModel else {
-                    throw LandmarkError.invalidData
-                }
-                return landmark
-            },
-            fetchLandmarksByCategory: { category in
-                let apiModels = try await client.get(
-                    baseURL, LandmarkEndpoints.byCategory(category.rawValue)
-                )
-                return apiModels.compactMap(\.domainModel)
-            },
-            toggleFavorite: { id in
+            sendToggle: { id in
                 let apiModel = try await client.put(
                     baseURL, LandmarkEndpoints.toggleFavorite(id: id)
                 )
@@ -63,45 +73,74 @@ extension LandmarkService {
     }
 }
 
-// MARK: - Mock
+// MARK: - Mock, preview, and unimplemented
+
+actor MockLandmarkBackend {
+    private var landmarks = Landmark.mocks
+    private let latency: Duration
+
+    init(latency: Duration) {
+        self.latency = latency
+    }
+
+    func all() async throws -> [Landmark] {
+        try await Task.sleep(for: latency)
+        return landmarks
+    }
+
+    func toggleFavorite(_ id: Landmark.ID) async throws -> Landmark {
+        try await Task.sleep(for: latency)
+        guard let index = landmarks.firstIndex(where: { $0.id == id }) else {
+            throw LandmarkError.notFound
+        }
+        landmarks[index].isFavorite.toggle()
+        return landmarks[index]
+    }
+}
 
 extension LandmarkService {
-    public static let mock = LandmarkService(
-        fetchLandmarks: {
-            try? await Task.sleep(for: .milliseconds(200))
-            return Landmark.mocks
-        },
-        fetchLandmark: { id in
-            try? await Task.sleep(for: .milliseconds(100))
-            guard let landmark = Landmark.mocks.first(
-                where: { $0.id == id }
-            ) else {
-                throw LandmarkError.notFound
-            }
-            return landmark
-        },
-        fetchLandmarksByCategory: { category in
-            try? await Task.sleep(for: .milliseconds(150))
-            return Landmark.mocks.filter { $0.category == category }
-        },
-        toggleFavorite: { id in
-            try? await Task.sleep(for: .milliseconds(100))
-            guard var landmark = Landmark.mocks.first(
-                where: { $0.id == id }
-            ) else {
-                throw LandmarkError.notFound
-            }
-            landmark.isFavorite.toggle()
-            return landmark
-        }
-    )
+    public static var mock: LandmarkService {
+        mock(latency: .milliseconds(200))
+    }
+
+    static func mock(latency: Duration) -> LandmarkService {
+        let backend = MockLandmarkBackend(latency: latency)
+        return LandmarkService(
+            fetchAll: { try await backend.all() },
+            sendToggle: { id in try await backend.toggleFavorite(id) }
+        )
+    }
+
+    @MainActor
+    public static var preview: LandmarkService {
+        let service = mock(latency: .zero)
+        service.store.setLandmarks(Landmark.mocks)
+        return service
+    }
 
     public static let unimplemented = LandmarkService(
-        fetchLandmarks: { fatalError("fetchLandmarks unimplemented") },
-        fetchLandmark: { _ in fatalError("fetchLandmark unimplemented") },
-        fetchLandmarksByCategory: { _ in
-            fatalError("fetchLandmarksByCategory unimplemented")
-        },
-        toggleFavorite: { _ in fatalError("toggleFavorite unimplemented") }
+        store: LandmarkStore(),
+        fetchLandmarks: { fatalError("unimplemented: LandmarkService.fetchLandmarks") },
+        toggleFavorite: { _ in fatalError("unimplemented: LandmarkService.toggleFavorite") }
     )
+}
+
+// MARK: - Scenarios
+
+extension LandmarkService {
+    /// A server that has no landmarks.
+    public static var empty: LandmarkService {
+        LandmarkService(
+            fetchAll: { [] },
+            sendToggle: { _ in throw LandmarkError.notFound }
+        )
+    }
+
+    /// A device that has no connection.
+    public static var offline: LandmarkService {
+        LandmarkService(
+            fetchAll: { throw LandmarkError.networkError(URLError(.notConnectedToInternet)) },
+            sendToggle: { _ in throw LandmarkError.networkError(URLError(.notConnectedToInternet)) }
+        )
+    }
 }

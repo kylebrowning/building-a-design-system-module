@@ -55,7 +55,7 @@ let package = Package(
         // Reservations Feature layer
         .target(
             name: "ReservationsFeature",
-            dependencies: [.reservationsDomain, .env, .toolkit, .designSystem]
+            dependencies: [.reservationsDomain, .landmarksDomain, .env, .toolkit, .designSystem]
         ),
 
         // Preview Apps

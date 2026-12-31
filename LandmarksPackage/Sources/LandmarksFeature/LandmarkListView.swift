@@ -4,27 +4,25 @@ import DesignSystem
 
 public struct LandmarkListView: View {
     @Environment(\.landmarkService) private var service
-    @State private var landmarks: [Landmark] = []
-    @State private var isLoading = true
-    @State private var error: Error?
 
     public init() {}
 
     public var body: some View {
         Group {
-            if isLoading {
+            switch service.store.landmarks {
+            case .idle, .loading:
                 LoadingView("Loading landmarks...")
-            } else if let error {
-                ErrorView(error.localizedDescription) {
-                    Task { await load() }
+            case .failed:
+                ErrorView("Couldn't load landmarks. Check your connection and try again.") {
+                    Task { try? await service.fetchLandmarks() }
                 }
-            } else if landmarks.isEmpty {
+            case .loaded(let landmarks) where landmarks.isEmpty:
                 EmptyStateView(
                     title: "No Landmarks",
                     message: "Check back later for new landmarks to explore.",
                     systemImage: "map"
                 )
-            } else {
+            case .loaded(let landmarks):
                 List(landmarks) { landmark in
                     NavigationLink(value: landmark) {
                         LandmarkRow(landmark: landmark)
@@ -33,18 +31,7 @@ public struct LandmarkListView: View {
             }
         }
         .navigationTitle("Landmarks")
-        .task { await load() }
-    }
-
-    private func load() async {
-        isLoading = true
-        error = nil
-        do {
-            landmarks = try await service.fetchLandmarks()
-        } catch {
-            self.error = error
-        }
-        isLoading = false
+        .task { try? await service.fetchLandmarks() }
     }
 }
 
@@ -77,5 +64,5 @@ struct LandmarkRow: View {
     NavigationStack {
         LandmarkListView()
     }
-    .environment(\.landmarkService, .mock)
+    .environment(\.landmarkService, .preview)
 }
